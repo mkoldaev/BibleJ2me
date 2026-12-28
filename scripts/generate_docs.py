@@ -124,8 +124,8 @@ def build_simple_html(catalog: dict, out_path: Path) -> None:
             tag = v["kind"].upper()
             kb = fmt_kb(v["size"])
             nokia = " [<=1MB]" if v["nokia3110"] else ""
-            jar_u = f"{code}/{html.escape(v['jar'])}"
-            jad_u = f"{code}/{html.escape(v['jad'])}"
+            jar_u = f"{code}/{html.escape(v['jar'])}?v={html.escape(catalog['version'])}"
+            jad_u = f"{code}/{html.escape(v['jad'])}?v={html.escape(catalog['version'])}"
             links.append(f'{tag} ({kb}{nokia}): <a href="{jad_u}">JAD</a> | <a href="{jar_u}">JAR</a>')
         rows.append(f'<p id="{code}"><b>{code.upper()}</b> — {title}<br>' + "<br>".join(links) + "</p>")
 
@@ -350,6 +350,7 @@ def build_modern_index_html(catalog: dict, out_path: Path) -> None:
     }}
 
     let allLangs = [];
+    let catVersion = "{catalog['version']}";
     const grid = document.getElementById("grid");
     const searchInput = document.getElementById("searchInput");
     const countLabel = document.getElementById("countLabel");
@@ -367,8 +368,8 @@ def build_modern_index_html(catalog: dict, out_path: Path) -> None:
                 <span class="vol-size">${{fmtSize(v.size)}}${{nokiaTag}}</span>
               </div>
               <div class="dl-btns">
-                <a class="btn ${{isPrimary ? 'primary' : ''}}" href="${{esc(l.code)}}/${{esc(v.jar)}}" download>JAR</a>
-                <a class="btn" href="${{esc(l.code)}}/${{esc(v.jad)}}" download>JAD</a>
+                <a class="btn ${{isPrimary ? 'primary' : ''}}" href="${{esc(l.code)}}/${{esc(v.jar)}}?v=${{esc(catVersion)}}" download="${{esc(v.jar)}}">JAR</a>
+                <a class="btn" href="${{esc(l.code)}}/${{esc(v.jad)}}?v=${{esc(catVersion)}}" download="${{esc(v.jad)}}">JAD</a>
               </div>
             </div>`;
         }}).join("");
@@ -413,9 +414,10 @@ def build_modern_index_html(catalog: dict, out_path: Path) -> None:
 
     searchInput.addEventListener("input", filterList);
 
-    fetch("catalog.json")
+    fetch("catalog.json?v={catalog['version']}")
       .then(r => r.json())
       .then(cat => {{
+        catVersion = cat.version || catVersion;
         allLangs = cat.languages || [];
         const params = new URLSearchParams(location.search);
         const hashCode = (location.hash || "").replace(/^#(lang-)?/, "").trim().toLowerCase();
