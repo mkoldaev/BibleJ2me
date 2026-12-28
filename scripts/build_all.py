@@ -305,7 +305,7 @@ def build_volume_jar_jad(
     manifest_lines = [
         "Manifest-Version: 1.0",
         f"MIDlet-Name: {m_name}",
-        "MIDlet-Version: 1.0.0",
+        "MIDlet-Version: 1.1.0",
         "MIDlet-Vendor: theholybible.site",
         f"MIDlet-Description: {m_desc}",
         f"MIDlet-Info-URL: {info_url}",
@@ -343,7 +343,7 @@ def build_volume_jar_jad(
     # 6. Формирование парного .jad с точным MIDlet-Jar-Size и относительным MIDlet-Jar-URL
     jad_lines = [
         f"MIDlet-Name: {m_name}",
-        "MIDlet-Version: 1.0.0",
+        "MIDlet-Version: 1.1.0",
         "MIDlet-Vendor: theholybible.site",
         f"MIDlet-Description: {m_desc}",
         f"MIDlet-Info-URL: {info_url}",
@@ -588,7 +588,7 @@ def main() -> None:
     split_3 = sum(1 for r in results if not r["singleJarNokia3110"] and len(r["volumes"]) == 4)
 
     catalog = {
-        "version": "1.0.0",
+        "version": "1.1.0",
         "profile": "MIDP-2.0",
         "configuration": "CLDC-1.1",
         "nokiaLimitBytes": NOKIA_LIMIT_BYTES,

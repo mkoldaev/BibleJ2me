@@ -1,15 +1,17 @@
 import java.io.DataInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.Vector;
 import javax.microedition.lcdui.Alert;
 import javax.microedition.lcdui.AlertType;
+import javax.microedition.lcdui.Canvas;
 import javax.microedition.lcdui.Command;
 import javax.microedition.lcdui.CommandListener;
 import javax.microedition.lcdui.Display;
 import javax.microedition.lcdui.Displayable;
 import javax.microedition.lcdui.Font;
 import javax.microedition.lcdui.Form;
-import javax.microedition.lcdui.Item;
+import javax.microedition.lcdui.Graphics;
 import javax.microedition.lcdui.List;
 import javax.microedition.lcdui.StringItem;
 import javax.microedition.midlet.MIDlet;
@@ -19,15 +21,18 @@ import javax.microedition.rms.RecordStore;
  * BibleJ2me — компактный MIDP 2.0 / CLDC 1.1 движок для чтения Библии
  * на кнопочных телефонах (Nokia 3110 classic / S40, Sony Ericsson, Samsung, J2ME Loader).
  *
- * Все тексты загружаются потоково по одной главе из компактных бинарных блоков (/m, /d0..N),
- * благодаря чему расход RAM не превышает ~150 КБ.
+ * Экран чтения реализован на Canvas:
+ *  - непрерывный текст главы без разрывов между стихами;
+ *  - реально работающее переключение размера шрифта (S / M / L) как на Nokia S40,
+ *    так и в J2ME Loader (где StringItem.setFont() не реализован);
+ *  - плавная прокрутка джойстиком, постраничное листание (* / # / Влево / Вправо)
+ *    и скролл пальцем на сенсорных экранах.
  */
 public class BibleMidlet extends MIDlet implements CommandListener {
 
     private static final String RS_CFG = "bcfg";
     private static final String RS_BM = "bbm";
     private static final int MAX_BOOKMARKS = 32;
-    private static final int CHUNK_CHARS = 900;
 
     // Индексы локализованных UI-строк в /m
     private static final int UI_APP_NAME = 0;
@@ -77,7 +82,7 @@ public class BibleMidlet extends MIDlet implements CommandListener {
     private int lastBook = -1;
     private int lastChapter = 0;
 
-    private int curTestament = 0; // 0=OT (или единственный том), 1=NT
+    private int curTestament = 0;
     private int curBook = 0;
     private int curChapter = 0;
     private int lastBooksSel = 0;
@@ -93,11 +98,11 @@ public class BibleMidlet extends MIDlet implements CommandListener {
     private List homeList;
     private List booksList;
     private List chaptersList;
-    private Form readerForm;
+    private ReaderCanvas readerCanvas;
     private List bookmarksList;
     private Form aboutForm;
 
-    // Действия главного меню (маппинг пунктов homeList)
+    // Действия главного меню
     private int[] homeActions = new int[8];
     private int homeActionCount = 0;
     private static final int ACT_CONTINUE = 1;
@@ -162,8 +167,8 @@ public class BibleMidlet extends MIDlet implements CommandListener {
         cmdExit = new Command(getUi(UI_EXIT, "Exit"), Command.EXIT, 2);
         cmdNext = new Command(getUi(UI_NEXT, "Next"), Command.OK, 1);
         cmdPrev = new Command(getUi(UI_PREV, "Prev"), Command.SCREEN, 2);
-        cmdAddBm = new Command(getUi(UI_ADD_BM, "Bookmark"), Command.SCREEN, 3);
-        cmdFont = new Command(getUi(UI_FONT, "Font"), Command.SCREEN, 4);
+        cmdFont = new Command(getUi(UI_FONT, "Font"), Command.SCREEN, 3);
+        cmdAddBm = new Command(getUi(UI_ADD_BM, "Bookmark"), Command.SCREEN, 4);
         cmdBookmarks = new Command(getUi(UI_BOOKMARKS, "Bookmarks"), Command.SCREEN, 5);
         cmdHome = new Command(getUi(UI_MENU, "Menu"), Command.SCREEN, 6);
         cmdDelBm = new Command(getUi(UI_DELETE, "Delete"), Command.SCREEN, 2);
@@ -336,7 +341,7 @@ public class BibleMidlet extends MIDlet implements CommandListener {
         } else if (fontLevel == 2) {
             sz = Font.SIZE_LARGE;
         }
-        return Font.getFont(Font.FACE_SYSTEM, Font.STYLE_PLAIN, sz);
+        return Font.getFont(Font.FACE_PROPORTIONAL, Font.STYLE_PLAIN, sz);
     }
 
     private String getFontLabel() {
@@ -356,7 +361,7 @@ public class BibleMidlet extends MIDlet implements CommandListener {
     }
 
     private void showHome() {
-        readerForm = null;
+        readerCanvas = null;
         booksList = null;
         chaptersList = null;
         bookmarksList = null;
@@ -485,36 +490,41 @@ public class BibleMidlet extends MIDlet implements CommandListener {
         lastChapter = chIdx;
         saveConfig();
 
-        readerForm = null;
-        System.gc();
-
-        Form form = new Form(formatRef(bookIdx, chIdx));
-        Font font = getReaderFont();
-
+        String[] verses;
         try {
             byte[] raw = readChapterBytes(bookIdx, chIdx);
-            appendDecodedChapter(form, raw, font);
+            verses = decodeChapterVerses(raw);
         } catch (Throwable t) {
-            StringItem errItem = new StringItem(null, t.toString());
-            errItem.setFont(font);
-            form.append(errItem);
+            verses = new String[]{t.toString()};
         }
 
-        form.addCommand(cmdBack);
+        if (readerCanvas == null) {
+            readerCanvas = new ReaderCanvas();
+            readerCanvas.setCommandListener(this);
+        }
+        readerCanvas.setTitle(formatRef(bookIdx, chIdx));
+        readerCanvas.removeCommand(cmdBack);
+        readerCanvas.removeCommand(cmdNext);
+        readerCanvas.removeCommand(cmdPrev);
+        readerCanvas.removeCommand(cmdFont);
+        readerCanvas.removeCommand(cmdAddBm);
+        readerCanvas.removeCommand(cmdBookmarks);
+        readerCanvas.removeCommand(cmdHome);
+
+        readerCanvas.addCommand(cmdBack);
         if (hasNextChapter()) {
-            form.addCommand(cmdNext);
+            readerCanvas.addCommand(cmdNext);
         }
         if (hasPrevChapter()) {
-            form.addCommand(cmdPrev);
+            readerCanvas.addCommand(cmdPrev);
         }
-        form.addCommand(cmdAddBm);
-        form.addCommand(cmdFont);
-        form.addCommand(cmdBookmarks);
-        form.addCommand(cmdHome);
-        form.setCommandListener(this);
+        readerCanvas.addCommand(cmdFont);
+        readerCanvas.addCommand(cmdAddBm);
+        readerCanvas.addCommand(cmdBookmarks);
+        readerCanvas.addCommand(cmdHome);
 
-        readerForm = form;
-        display.setCurrent(readerForm);
+        readerCanvas.setContent(verses, getReaderFont(), true);
+        display.setCurrent(readerCanvas);
     }
 
     private byte[] readChapterBytes(int bookIdx, int chIdx) throws IOException {
@@ -559,8 +569,9 @@ public class BibleMidlet extends MIDlet implements CommandListener {
         }
     }
 
-    private void appendDecodedChapter(Form form, byte[] data, Font font) {
-        StringBuffer chunk = new StringBuffer(CHUNK_CHARS + 128);
+    private String[] decodeChapterVerses(byte[] data) {
+        Vector list = new Vector(32);
+        StringBuffer cur = new StringBuffer(160);
         int vNum = 1;
         boolean startOfVerse = true;
         int i = 0;
@@ -590,36 +601,31 @@ public class BibleMidlet extends MIDlet implements CommandListener {
                 continue;
             }
 
-            if (startOfVerse) {
-                if (chunk.length() >= CHUNK_CHARS) {
-                    flushChunk(form, chunk, font);
-                }
-                chunk.append(vNum).append(' ');
-                startOfVerse = false;
-            }
-
             if (ch == '\n') {
-                if (i < len) {
-                    chunk.append('\n');
+                if (cur.length() > 0) {
+                    list.addElement(cur.toString());
+                    cur.setLength(0);
                 }
                 vNum++;
                 startOfVerse = true;
             } else {
-                chunk.append(ch);
+                if (startOfVerse) {
+                    cur.append(vNum).append(' ');
+                    startOfVerse = false;
+                }
+                cur.append(ch);
             }
         }
-        if (chunk.length() > 0) {
-            flushChunk(form, chunk, font);
+        if (cur.length() > 0) {
+            list.addElement(cur.toString());
         }
-    }
 
-    private void flushChunk(Form form, StringBuffer chunk, Font font) {
-        String s = chunk.toString();
-        chunk.setLength(0);
-        StringItem item = new StringItem(null, s);
-        item.setFont(font);
-        item.setLayout(Item.LAYOUT_NEWLINE_AFTER);
-        form.append(item);
+        int n = list.size();
+        String[] result = new String[n];
+        for (int k = 0; k < n; k++) {
+            result[k] = (String) list.elementAt(k);
+        }
+        return result;
     }
 
     private boolean hasNextChapter() {
@@ -647,11 +653,22 @@ public class BibleMidlet extends MIDlet implements CommandListener {
         }
     }
 
+    private void cycleFontInReader() {
+        fontLevel = (fontLevel + 1) % 3;
+        saveConfig();
+        if (readerCanvas != null) {
+            readerCanvas.setFontPreserveScroll(getReaderFont());
+            StringBuffer msg = new StringBuffer();
+            msg.append(getUi(UI_FONT, "Font")).append(": ").append(getFontLabel());
+            showToast(msg.toString(), readerCanvas);
+        }
+    }
+
     private void addCurrentBookmark() {
         int val = (curBook << 16) | curChapter;
         for (int i = 0; i < bmCount; i++) {
             if (bookmarks[i] == val) {
-                showToast(getUi(UI_SAVED, "Saved"), readerForm);
+                showToast(getUi(UI_SAVED, "Saved"), readerCanvas);
                 return;
             }
         }
@@ -663,7 +680,7 @@ public class BibleMidlet extends MIDlet implements CommandListener {
         }
         bookmarks[bmCount++] = val;
         saveBookmarks();
-        showToast(getUi(UI_SAVED, "Saved"), readerForm);
+        showToast(getUi(UI_SAVED, "Saved"), readerCanvas);
     }
 
     private void showBookmarks() {
@@ -687,7 +704,6 @@ public class BibleMidlet extends MIDlet implements CommandListener {
 
     private void showAbout() {
         aboutForm = new Form(getUi(UI_ABOUT, "About"));
-        Font f = getReaderFont();
         StringBuffer sb = new StringBuffer();
         sb.append(getUi(UI_APP_NAME, "Bible")).append('\n');
         String desc = getUi(UI_DESC, "");
@@ -697,9 +713,8 @@ public class BibleMidlet extends MIDlet implements CommandListener {
         sb.append('\n');
         sb.append(getUi(UI_BOOKS, "Books")).append(": ").append(bookCount).append('\n');
         sb.append("theholybible.site\n");
-        sb.append("BibleJ2me v1.0");
+        sb.append("BibleJ2me v1.1");
         StringItem item = new StringItem(null, sb.toString());
-        item.setFont(f);
         aboutForm.append(item);
         aboutForm.addCommand(cmdBack);
         aboutForm.setCommandListener(this);
@@ -708,7 +723,7 @@ public class BibleMidlet extends MIDlet implements CommandListener {
 
     private void showToast(String msg, Displayable next) {
         Alert a = new Alert(null, msg, null, AlertType.CONFIRMATION);
-        a.setTimeout(1200);
+        a.setTimeout(900);
         display.setCurrent(a, next);
     }
 
@@ -788,7 +803,7 @@ public class BibleMidlet extends MIDlet implements CommandListener {
             return;
         }
 
-        if (d == readerForm) {
+        if (d == readerCanvas) {
             if (c == cmdNext) {
                 goNextChapter();
             } else if (c == cmdPrev) {
@@ -796,9 +811,7 @@ public class BibleMidlet extends MIDlet implements CommandListener {
             } else if (c == cmdAddBm) {
                 addCurrentBookmark();
             } else if (c == cmdFont) {
-                fontLevel = (fontLevel + 1) % 3;
-                saveConfig();
-                showChapter(curBook, curChapter);
+                cycleFontInReader();
             } else if (c == cmdBookmarks) {
                 showBookmarks();
             } else if (c == cmdHome) {
@@ -851,6 +864,318 @@ public class BibleMidlet extends MIDlet implements CommandListener {
             if (c == cmdBack) {
                 showHome();
             }
+        }
+    }
+
+    /**
+     * Непрерывный Canvas-ридер:
+     *  - без разрывов между стихами;
+     *  - реальное изменение размера шрифта через Graphics.setFont (S / M / L);
+     *  - поддержка кнопок, постраничного перелистывания и скролла пальцем.
+     */
+    private final class ReaderCanvas extends Canvas {
+        private static final int PAD_X = 5;
+        private static final int PAD_Y = 4;
+        private static final int SCROLLBAR_W = 3;
+        private static final int LINE_GAP = 2;
+
+        private String[] verses = new String[0];
+        private String[] lines = new String[0];
+        private int[] verseNumEnd = new int[0]; // индекс конца номера стиха (>0 для первой строки стиха)
+        private Font textFont = Font.getDefaultFont();
+        private Font numFont = Font.getDefaultFont();
+        private int lineHeight = 16;
+        private int layoutWidth = -1;
+        private int scrollY = 0;
+        private int totalHeight = 0;
+        private int lastPointerY = 0;
+
+        void setContent(String[] newVerses, Font font, boolean resetScroll) {
+            this.verses = newVerses;
+            this.textFont = font;
+            this.numFont = Font.getFont(font.getFace(), Font.STYLE_BOLD, font.getSize());
+            this.layoutWidth = -1;
+            if (resetScroll) {
+                this.scrollY = 0;
+            }
+            relayout(getWidth());
+            repaint();
+        }
+
+        void setFontPreserveScroll(Font font) {
+            int viewH = getHeight();
+            int oldMax = totalHeight - viewH;
+            int permille = (oldMax > 0) ? (int) (((long) scrollY * 1000L) / oldMax) : 0;
+            this.textFont = font;
+            this.numFont = Font.getFont(font.getFace(), Font.STYLE_BOLD, font.getSize());
+            this.layoutWidth = -1;
+            relayout(getWidth());
+            int newMax = totalHeight - viewH;
+            if (newMax > 0) {
+                scrollY = (int) (((long) permille * newMax) / 1000L);
+                clampScroll();
+            } else {
+                scrollY = 0;
+            }
+            repaint();
+        }
+
+        private void relayout(int width) {
+            if (width <= 0) {
+                return;
+            }
+            layoutWidth = width;
+            lineHeight = textFont.getHeight() + LINE_GAP;
+            if (lineHeight < 8) {
+                lineHeight = 8;
+            }
+            int maxW = width - PAD_X * 2 - SCROLLBAR_W - 2;
+            if (maxW < 24) {
+                maxW = width - 4;
+            }
+
+            Vector outLines = new Vector(verses.length * 2 + 8);
+            Vector outNumEnds = new Vector(verses.length * 2 + 8);
+
+            for (int v = 0; v < verses.length; v++) {
+                String s = verses[v];
+                int len = s.length();
+                if (len == 0) {
+                    continue;
+                }
+                int firstSpace = s.indexOf(' ');
+                int pos = 0;
+                boolean isFirstLine = true;
+
+                while (pos < len) {
+                    int lineStart = pos;
+                    int effMaxW = isFirstLine ? (maxW - 4) : maxW;
+                    int lastBreak = -1;
+                    int end = pos;
+
+                    // Быстрый проход по словам; посимвольный fallback для слов > maxW и языков без пробелов
+                    while (end < len) {
+                        int sp = s.indexOf(' ', end);
+                        int wordEnd = (sp >= 0) ? sp : len;
+                        int w = textFont.substringWidth(s, lineStart, wordEnd - lineStart);
+                        if (w <= effMaxW) {
+                            end = wordEnd;
+                            if (sp >= 0) {
+                                lastBreak = sp;
+                                end = sp + 1;
+                            }
+                        } else {
+                            if (lastBreak > lineStart) {
+                                break;
+                            }
+                            // Слово само по себе не влезает: режем посимвольно
+                            int ce = lineStart + 1;
+                            while (ce < wordEnd && textFont.substringWidth(s, lineStart, ce - lineStart + 1) <= effMaxW) {
+                                ce++;
+                            }
+                            end = ce;
+                            break;
+                        }
+                    }
+
+                    int nextPos;
+                    int lineEnd;
+                    if (end >= len) {
+                        lineEnd = len;
+                        nextPos = len;
+                    } else if (lastBreak > lineStart) {
+                        lineEnd = lastBreak;
+                        nextPos = lastBreak + 1;
+                    } else {
+                        lineEnd = (end > lineStart) ? end : (lineStart + 1);
+                        nextPos = lineEnd;
+                    }
+
+                    String lineStr = s.substring(lineStart, lineEnd);
+                    outLines.addElement(lineStr);
+                    int numEnd = 0;
+                    if (isFirstLine && firstSpace > 0 && firstSpace <= lineStr.length()) {
+                        numEnd = firstSpace;
+                    }
+                    outNumEnds.addElement(new Integer(numEnd));
+                    isFirstLine = false;
+                    pos = nextPos;
+                }
+            }
+
+            int n = outLines.size();
+            lines = new String[n];
+            verseNumEnd = new int[n];
+            for (int i = 0; i < n; i++) {
+                lines[i] = (String) outLines.elementAt(i);
+                verseNumEnd[i] = ((Integer) outNumEnds.elementAt(i)).intValue();
+            }
+            totalHeight = PAD_Y * 2 + n * lineHeight;
+            clampScroll();
+        }
+
+        private void clampScroll() {
+            int maxScroll = totalHeight - getHeight();
+            if (maxScroll < 0) {
+                maxScroll = 0;
+            }
+            if (scrollY < 0) {
+                scrollY = 0;
+            } else if (scrollY > maxScroll) {
+                scrollY = maxScroll;
+            }
+        }
+
+        private void scrollBy(int dy) {
+            int prev = scrollY;
+            scrollY += dy;
+            clampScroll();
+            if (scrollY != prev) {
+                repaint();
+            }
+        }
+
+        protected void sizeChanged(int w, int h) {
+            if (w != layoutWidth) {
+                relayout(w);
+            }
+            clampScroll();
+            repaint();
+        }
+
+        protected void paint(Graphics g) {
+            int w = getWidth();
+            int h = getHeight();
+            if (w != layoutWidth) {
+                relayout(w);
+            }
+
+            // Чистый светлый фон
+            g.setColor(0xFFFFFF);
+            g.fillRect(0, 0, w, h);
+
+            int n = lines.length;
+            if (n == 0) {
+                return;
+            }
+
+            int firstIdx = (scrollY - PAD_Y) / lineHeight;
+            if (firstIdx < 0) {
+                firstIdx = 0;
+            }
+            int lastIdx = (scrollY + h - PAD_Y) / lineHeight + 1;
+            if (lastIdx > n) {
+                lastIdx = n;
+            }
+
+            for (int i = firstIdx; i < lastIdx; i++) {
+                int y = PAD_Y + i * lineHeight - scrollY;
+                String line = lines[i];
+                int ne = verseNumEnd[i];
+                if (ne > 0 && ne < line.length()) {
+                    String numPart = line.substring(0, ne);
+                    String restPart = line.substring(ne);
+                    g.setFont(numFont);
+                    g.setColor(0x7A5C38);
+                    g.drawString(numPart, PAD_X, y, Graphics.TOP | Graphics.LEFT);
+                    int numW = numFont.stringWidth(numPart);
+                    g.setFont(textFont);
+                    g.setColor(0x141414);
+                    g.drawString(restPart, PAD_X + numW, y, Graphics.TOP | Graphics.LEFT);
+                } else {
+                    g.setFont(textFont);
+                    g.setColor(0x141414);
+                    g.drawString(line, PAD_X, y, Graphics.TOP | Graphics.LEFT);
+                }
+            }
+
+            // Тонкий скроллбар справа
+            if (totalHeight > h) {
+                int sbX = w - SCROLLBAR_W - 1;
+                g.setColor(0xE8E4DC);
+                g.fillRect(sbX, 2, SCROLLBAR_W, h - 4);
+                int trackH = h - 4;
+                int thumbH = (int) (((long) trackH * h) / totalHeight);
+                if (thumbH < 12) {
+                    thumbH = 12;
+                }
+                int maxScroll = totalHeight - h;
+                int thumbY = 2 + (int) (((long) scrollY * (trackH - thumbH)) / maxScroll);
+                g.setColor(0x7A5C38);
+                g.fillRect(sbX, thumbY, SCROLLBAR_W, thumbH);
+            }
+        }
+
+        private void handleNavKey(int keyCode) {
+            int pageStep = getHeight() - lineHeight;
+            if (pageStep < lineHeight) {
+                pageStep = lineHeight;
+            }
+            if (keyCode == KEY_NUM2) {
+                scrollBy(-lineHeight * 2);
+                return;
+            }
+            if (keyCode == KEY_NUM8) {
+                scrollBy(lineHeight * 2);
+                return;
+            }
+            if (keyCode == KEY_STAR || keyCode == KEY_NUM1) {
+                scrollBy(-pageStep);
+                return;
+            }
+            if (keyCode == KEY_POUND || keyCode == KEY_NUM3) {
+                scrollBy(pageStep);
+                return;
+            }
+            if (keyCode == KEY_NUM4) {
+                if (hasPrevChapter()) {
+                    goPrevChapter();
+                }
+                return;
+            }
+            if (keyCode == KEY_NUM6) {
+                if (hasNextChapter()) {
+                    goNextChapter();
+                }
+                return;
+            }
+            if (keyCode == KEY_NUM0) {
+                cycleFontInReader();
+                return;
+            }
+
+            int act = 0;
+            try {
+                act = getGameAction(keyCode);
+            } catch (IllegalArgumentException ignored) {
+            }
+            if (act == UP) {
+                scrollBy(-lineHeight * 2);
+            } else if (act == DOWN) {
+                scrollBy(lineHeight * 2);
+            } else if (act == LEFT) {
+                scrollBy(-pageStep);
+            } else if (act == RIGHT) {
+                scrollBy(pageStep);
+            }
+        }
+
+        protected void keyPressed(int keyCode) {
+            handleNavKey(keyCode);
+        }
+
+        protected void keyRepeated(int keyCode) {
+            handleNavKey(keyCode);
+        }
+
+        protected void pointerPressed(int x, int y) {
+            lastPointerY = y;
+        }
+
+        protected void pointerDragged(int x, int y) {
+            int dy = lastPointerY - y;
+            lastPointerY = y;
+            scrollBy(dy);
         }
     }
 }
